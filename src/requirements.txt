@@ -1,5 +1,5 @@
 fastapi>=0.162.0,<1
-uvicorn[standard]>=0.54.0,<1
+uvicorn[standard]>=0.55.0,<1
 docker>=7.2.0,<8
 huggingface_hub>=2.4.0,<3
 hf_xet>=1.8.0
