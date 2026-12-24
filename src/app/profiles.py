@@ -33,8 +33,8 @@ SPARK_ENV = {
     "VLLM_FLASHINFER_ALLREDUCE_BACKEND": "trtllm",
     "VLLM_USE_FLASHINFER_MOE_FP4": "0",
 }
-# vLLM's Qwen4 preview image; no stable release supports Qwen4 yet.
-QWEN4_IMAGE = "vllm/vllm-openai:qwen4"
+# vLLM's Qwen4 preview image (2026-12-03), pinned by digest; no stable release supports Qwen4 yet.
+QWEN4_IMAGE = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
 QWEN4_CONTEXT = 1_048_576
 QWEN4_ENV = {"VLLM_USE_RUST_FRONTEND": "1", "VLLM_ENGINE_READY_TIMEOUT_S": "1800"}
 
