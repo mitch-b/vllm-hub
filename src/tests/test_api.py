@@ -846,6 +846,25 @@ def test_activity_hides_a_loading_model(api, serving, monkeypatch):
     assert api.get("/api/activity").json()["serving"] is False
 
 
+def test_activity_parses_coloured_rust_frontend_access_log():
+    from app import activity
+
+    def line(second, client, uri, status):
+        fields = " ".join(f"\x1b[3m{k}\x1b[0m\x1b[2m=\x1b[0m{v}" for k, v in (
+            ("client", client), ("method", "POST"), ("uri", f'"{uri}"'), ("version", "HTTP/1.1"),
+            ("status", status), ("latency", "8.017ms")))
+        return (f"2026-10-31T16:00:0{second}.000000000Z \x1b[0;36m(RustFrontend pid=225)\x1b[0m "
+                f"\x1b[32mINFO\x1b[0m \x1b[90m[access_log.rs:47]\x1b[0m HTTP response {fields}")
+
+    text = "\n".join([line(1, "172.27.0.1:5000", "/v1/chat/completions?x=1", 200),
+                      line(2, "[::1]:5001", "/v1/completions", 400), line(3, "172.27.0.2:5002", "/metrics", 200)])
+    entries, _ = activity.parse_access(text, 0.0, {"172.27.0.1": "This computer"})
+    assert [(e["client"], e["label"], e["method"], e["path"], e["status"]) for e in entries] == [
+        ("172.27.0.1", "This computer", "POST", "/v1/chat/completions", 200),
+        ("::1", None, "POST", "/v1/completions", 400),
+    ]
+
+
 def test_every_ui_action_is_handled():
     acts = set(re.findall(r'data-act="([\w-]+)"', INDEX))
     handled = set(re.findall(r"case '([\w-]+)':", INDEX)) | {"conn-flag"}

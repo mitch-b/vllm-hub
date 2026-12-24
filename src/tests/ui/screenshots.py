@@ -438,17 +438,23 @@ def console(b):
 
 def activity(b):
     p = overview(b)
+    # Tiles and totals show without opening Activity; callers need the toggle.
+    p.wait_for_selector("#actSummary svg.spark path.line")
+    assert "412 requests served" in p.locator("#actSummary").inner_text()
+    assert p.locator("#activity").is_hidden()
     toggle(p, "activity")
-    p.wait_for_selector("#actBody svg.spark path.line")
+    p.wait_for_selector("#actBody table.mini")
     text = p.locator("#actBody").inner_text()
-    assert "This computer" in text and "412 requests served" in text, text
-    # Only offered while serving: a starting model hides the toggle and the drawer.
+    assert "This computer" in text, text
+    # Only offered while serving: a starting model hides the tiles, the toggle and the drawer.
     p.evaluate("S.sys.vllm.ready = false; renderRuntime()")
     assert p.locator('#rtMain [data-target="activity"]').count() == 0
+    assert p.locator("#actSummary").count() == 0
     assert p.locator("#activity").is_hidden()
     p.evaluate("S.sys.vllm.ready = true; renderRuntime(); loadActivity()")
     p.wait_for_selector("#activity", state="visible")
-    p.wait_for_selector("#actBody svg.spark path.line")
+    p.wait_for_selector("#actSummary svg.spark path.line")
+    p.wait_for_selector("#actBody table.mini")
     p.locator("#activity").scroll_into_view_if_needed()
     return p
 

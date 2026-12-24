@@ -22,8 +22,14 @@ WINDOW = 15 * 60
 RECENT = 40
 LOG_TAIL = 2000
 METRIC_RE = re.compile(r"^(vllm:[A-Za-z0-9_]+)(?:\{[^}]*\})?\s+(\S+)")
-ACCESS_RE = re.compile(r'(?P<ip>\[[0-9a-fA-F:.]+\]|[0-9a-fA-F:.]+):\d+ - '
-                       r'"(?P<method>[A-Z]+) (?P<path>\S+) HTTP/[\d.]+" (?P<status>\d{3})')
+_IP = r"(?P<ip>\[[0-9a-fA-F:.]+\]|[0-9a-fA-F:.]+):\d+"
+# vLLM logs requests through uvicorn or, in newer images, its Rust frontend (coloured key=value pairs).
+ACCESS_RES = (
+    re.compile(_IP + r' - "(?P<method>[A-Z]+) (?P<path>\S+) HTTP/[\d.]+" (?P<status>\d{3})'),
+    re.compile(r"HTTP response client=" + _IP
+               + r' method=(?P<method>[A-Z]+) uri="(?P<path>[^"]*)" version=\S+ status=(?P<status>\d{3})'),
+)
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z$")
 # Health checks, scrapes and the hub's own status polling are not caller traffic.
 NOISE = {"/metrics", "/health", "/ping", "/version", "/v1/models", "/load", "/is_sleeping", "/favicon.ico"}
@@ -147,7 +153,8 @@ def parse_access(text: str, since: float, labels: dict[str, str]) -> tuple[list[
         if t is None or t <= since:
             continue
         last = max(last, t)
-        m = ACCESS_RE.search(message)
+        message = ANSI_RE.sub("", message)
+        m = next(filter(None, (r.search(message) for r in ACCESS_RES)), None)
         if not m:
             continue
         path = m["path"].split("?")[0]

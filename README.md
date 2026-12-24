@@ -15,7 +15,7 @@ There is one Compose file and no platform-specific setup flag.
 - **Run / Stop** with automatic context defaults and backend-specific configuration. CUDA vLLM also sets GPU memory use, KV-cache dtype, tool-call and reasoning parsers per model family; you can enable CUDA graphs.
 - **Local models**: list and delete what's cached.
 - **Quick test chat** on either backend; live vLLM logs on CUDA.
-- **Activity** on CUDA: live tokens/s, active requests, KV-cache use, callers and recent requests while a model is serving.
+- **Activity** on CUDA: live tokens/s, active requests and KV-cache use while a model is serving, with callers and recent requests one click away.
 
 For Hugging Face snapshots, progress counts reconstructed file bytes rather
 than counting network transfers again. **Finalizing snapshot** means the bytes
@@ -270,7 +270,7 @@ error; it is `null` once ready or exited.
 
 Activity is available only on CUDA vLLM. Native engine diagnostics remain in Docker Desktop.
 
-Open **Activity** while a model is serving to see who is using it: generation and prompt tokens/s, active and queued requests and KV-cache use (with 15-minute sparklines), totals such as average time to first token and prefix-cache hit rate, a per-caller table and the most recent requests.
+While a model is serving, the top card always shows generation and prompt tokens/s, active and queued requests and KV-cache use (with 15-minute sparklines), plus totals such as average time to first token and prefix-cache hit rate. Open **Activity** to see who is using it: a per-caller table and the most recent requests.
 
 The hub samples vLLM's Prometheus endpoint (`/metrics`) and its HTTP access log every 5 seconds in the background and keeps the last 15 minutes in memory. Nothing is stored or sent anywhere, and no extra containers are needed. Health checks and the hub's own status polling are left out. Callers are identified by address: everything on this computer reaches vLLM through the published port and appears as **This computer**, the playground appears as **vLLM Hub**, and other machines show their IP. `GET /api/activity` returns the same data as JSON (`serving: false` when no model is ready).
 
