@@ -332,11 +332,13 @@ def _preload(conn: dict, selection: dict, cancel: Event) -> None:
                 _record_error(selection, str(exc))
 
 
-def start(repo_id: str, context: int | None = None, util=None, graphs=False, extra=None, weights_gib=None) -> dict:
+def start(repo_id: str, context: int | None = None, util=None, graphs=False, extra=None, weights_gib=None,
+          max_seqs=None, mtp=None) -> dict:
     global _cancel
     repo_id = _reference(repo_id)
-    if graphs or util is not None or extra:
-        raise ValueError("CUDA graph, GPU utilization and extra CUDA flags do not apply to Model Runner.")
+    if graphs or util is not None or extra or max_seqs or mtp:
+        raise ValueError("CUDA graph, GPU utilization, concurrency, MTP and extra CUDA flags "
+                         "do not apply to Model Runner.")
     conn = connection()
     metadata = request(conn, "GET", _model_path(repo_id)).json()
     model = _model(metadata, repo_id)

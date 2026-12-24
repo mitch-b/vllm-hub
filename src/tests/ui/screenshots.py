@@ -169,6 +169,32 @@ def spark_run_dialog(b):
     return p
 
 
+def spark_run_advanced(b):
+    p = spark_discover(b)
+    model = fixture("spark")["model"]
+    requests = []
+    def run(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(content_type="application/json", body='{"context":1000000,"util":0.9}')
+    p.route(f"{BASE}/api/run", run)
+    show = """m => { S.local = [{...m, size_gib: 74.8, last_used: 0}]; openRunDialog(m.id, 74.8); }"""
+    p.evaluate(show, model)
+    p.locator("#runDlg summary").click()
+    p.locator('#seqSeg button[data-v="8"]').click()
+    p.locator('#mtpSeg button[data-v="5"]').click()
+    with p.expect_response(f"{BASE}/api/run"):
+        p.click("#runGo")
+    assert requests[0]["max_seqs"] == 8 and requests[0]["mtp"] == 5
+    # The choices are remembered for the next run of this model.
+    p.evaluate(show, model)
+    p.wait_for_selector("dialog[open]")
+    assert p.locator("#runDlg details").get_attribute("open") is not None
+    assert p.locator('#seqSeg button[data-v="8"]').get_attribute("aria-checked") == "true"
+    assert p.locator('#mtpSeg button[data-v="5"]').get_attribute("aria-checked") == "true"
+    p.evaluate("document.querySelectorAll('.toast').forEach(t => t.remove())")
+    return p
+
+
 def spark_mobile(b):
     p = spark_run_dialog(b)
     p.set_viewport_size({"width": 390, "height": 844})
@@ -849,8 +875,8 @@ def startup_failure(b):
 
 SCENES = {
     f.__name__.replace("_dialog", ""): f
-    for f in (overview, connect, playground, activity, run_dialog, spark_discover, spark_run_dialog, spark_mobile,
-              spark_preparing,
+    for f in (overview, connect, playground, activity, run_dialog, spark_discover, spark_run_dialog, spark_run_advanced,
+              spark_mobile, spark_preparing,
               discover, discover_sort, discover_mobile,
               downloading, downloading_run,
               download_finalizing, download_completion, console, starting, startup_failure, warming, capturing,

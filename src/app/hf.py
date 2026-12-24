@@ -75,13 +75,13 @@ def _context_metadata(model_id: str) -> dict:
 
 def context_preview(model_id: str, w: float | None, total: float | None, verdict: str) -> dict:
     metadata = _context_metadata(model_id)
-    profile = profiles.launch_profile(model_id, gpu_info()) if model_id == profiles.NEMOTRON_SUPER else None
+    profile = profiles.launch_profile(model_id, gpu_info()) if profiles.has_recipe(model_id) else None
     if profile:
         metadata = {**metadata, "max_context": profile["max_context"], "context_error": None,
                     "launch_profile": profile}
     maximum = metadata["max_context"]
     usable = total and verdict in ("fits", "tight")
-    learned = (capacity.auto_context(model_id, 0.90, maximum) if profile
+    learned = (capacity.auto_context(model_id, profile["util"], profile["default_context"]) if profile
                else capacity.auto_context(model_id, 0.90)) if usable else None
     estimate = (profile["default_context"] if profile else profiles.choose_context(w, total, 0.90)
                 ) if usable and w else None

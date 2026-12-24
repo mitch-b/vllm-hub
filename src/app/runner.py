@@ -188,14 +188,18 @@ def status() -> dict:
     kv = None
     if ready and model and c.labels.get("vllm-hub.util"):
         try:
-            kv = capacity.learn(c, model, float(c.labels["vllm-hub.util"]))
+            kv = capacity.learn(c, model, float(c.labels["vllm-hub.util"]),
+                                c.labels.get("vllm-hub.kv_variant") == "mtp")
         except Exception:
             pass
+    max_seqs, mtp = c.labels.get("vllm-hub.max_seqs"), c.labels.get("vllm-hub.mtp")
     return {
         "docker_ok": True, "state": state, "model": model, "ready": ready, "served": served,
         "error": _crash_reason(c) if state in ("exited", "dead")
         and (state == "dead" or c.attrs.get("State", {}).get("ExitCode", 0) != 0) else None,
         "util": c.labels.get("vllm-hub.util"),
+        "max_seqs": int(max_seqs) if max_seqs else None,
+        "mtp": int(mtp) if mtp else None,
         "image": c.attrs.get("Config", {}).get("Image"),
         "container_id": c.id,
         "port": HOST_PORT, "context": c.labels.get("vllm-hub.context"), "kv_tokens": kv,
@@ -252,27 +256,30 @@ def _preparing(cancel: Event, stage: str) -> None:
 
 
 def start(model_id: str, context: int | None = None, util: float | None = None,
-          graphs: bool | None = None, extra: list[str] | None = None, weights_gib: float | None = None) -> dict:
+          graphs: bool | None = None, extra: list[str] | None = None, weights_gib: float | None = None,
+          max_seqs: int | None = None, mtp: int | None = None) -> dict:
     global _start_cancel, _preparation
     initial_gpu = gpu_info()
     if initial_gpu is None:
         raise GPUUnavailable("CUDA vLLM requires an NVIDIA GPU. Enable Docker Model Runner for Metal or CPU inference.")
     if model_id == profiles.SPARK_MTP:
         raise ValueError("This MTP head is an auxiliary checkpoint, not a standalone language model.")
-    spark = profiles.spark_recipe(model_id, initial_gpu)
-    if spark and context is not None and not 2048 <= context <= profiles.SPARK_CONTEXT:
-        raise ValueError("NVIDIA DGX Spark recipe context must be between 2048 and 1000000 tokens.")
+    profile = profiles.launch_profile(model_id, initial_gpu)
+    if profile and context is not None and not 2048 <= context <= profile["max_context"]:
+        raise ValueError(f"{profile['name']} context must be between 2048 and {profile['max_context']} tokens.")
+    if mtp and not profile and capacity.has_mtp(model_id) is False:
+        raise ValueError(f"{model_id} does not include MTP draft heads; turn MTP off.")
     with _lifecycle_lock:
         stop()
         cancel = _start_cancel = Event()
-        if spark:
+        if profile:
             _preparation = {
-                "model": model_id, "context": context or profiles.SPARK_CONTEXT,
-                "util": util if util is not None else 0.90, "image": profiles.SPARK_IMAGE,
+                "model": model_id, "context": context or profile["default_context"],
+                "util": util if util is not None else profile["util"], "image": profile["image"],
                 "started_at": time.time(), "stage": "Waiting for GPU memory",
             }
     try:
-        return _launch(model_id, context, util, graphs, extra, weights_gib, cancel, spark)
+        return _launch(model_id, context, util, graphs, extra, weights_gib, max_seqs, mtp, cancel, profile)
     finally:
         with _lifecycle_lock:
             if _start_cancel is cancel:
@@ -280,31 +287,48 @@ def start(model_id: str, context: int | None = None, util: float | None = None,
 
 
 def _launch(model_id: str, context: int | None, util: float | None, graphs: bool | None,
-            extra: list[str] | None, weights_gib: float | None, cancel: Event, spark: bool) -> dict:
+            extra: list[str] | None, weights_gib: float | None, max_seqs: int | None, mtp: int | None,
+            cancel: Event, profile: dict | None) -> dict:
     _wait_vram_free(cancel)
-    if spark:
+    if mtp is None:
+        mtp = profile["mtp"] if profile else 0
+    flags = None
+    if profile and model_id == profiles.NEMOTRON_SUPER:
         _preparing(cancel, "Downloading reasoning parser")
-    flags = profiles.spark_flags(_spark_parser()) if spark else None
+        flags = profiles.spark_flags(_spark_parser(), mtp)
+    elif profile:
+        flags = profiles.qwen4_flags(mtp)
+    elif mtp:
+        flags = [*profiles.model_flags(model_id), "--speculative-config", profiles.mtp_config(mtp)]
     if cancel.is_set():
         raise StartCancelled("Model start cancelled")
-    image = profiles.SPARK_IMAGE if spark else IMAGE
-    if spark:
+    image = profile["image"] if profile else IMAGE
+    if profile:
         _preparing(cancel, "Preparing engine image")
         _ensure_image(image)
     g = gpu_info()
     if util is None:
-        util = 0.90 if spark else profiles.choose_util(g["total_mib"], g["used_mib"]) if g else 0.85
+        util = profile["util"] if profile else profiles.choose_util(g["total_mib"], g["used_mib"]) if g else 0.85
+    # Recipes with MTP already include its draft layers in their learned capacity.
+    kv_variant = bool(mtp) and not profile
     if not context:
         total_gib = (g["total_mib"] / 1024) if g else 24
-        context = (capacity.auto_context(model_id, util, profiles.SPARK_CONTEXT) or profiles.SPARK_CONTEXT
-                   ) if spark else (capacity.auto_context(model_id, util)
-                                    or profiles.choose_context(weights_gib, total_gib, util))
-    args = profiles.build_vllm_args(model_id, context, util, graphs=spark if graphs is None else graphs,
-                                   max_seqs=4 if spark else 2, extra=extra, flags=flags)
+        if profile:
+            context = (capacity.auto_context(model_id, util, profile["default_context"])
+                       or profile["default_context"])
+        else:
+            context = (capacity.auto_context(model_id, util, mtp=kv_variant)
+                       or profiles.choose_context(weights_gib, total_gib, util))
+    args = profiles.build_vllm_args(
+        model_id, context, util, graphs=graphs if graphs is not None else bool(profile and profile["graphs"]),
+        max_seqs=max_seqs or (profile["max_seqs"] if profile else 2), extra=extra, flags=flags)
 
-    env = dict(profiles.SPARK_ENV) if spark else {}
+    env = dict(profile["env"]) if profile else {}
     if os.getenv("HF_TOKEN"):
         env["HF_TOKEN"] = os.environ["HF_TOKEN"]
+    labels = {"vllm-hub.model": model_id, "vllm-hub.context": str(context), "vllm-hub.util": f"{util:.2f}",
+              "vllm-hub.max_seqs": str(args[args.index("--max-num-seqs") + 1]), "vllm-hub.mtp": str(mtp),
+              "vllm-hub.kv_variant": "mtp" if kv_variant else "", "vllm-hub.managed": "true"}
     with _lifecycle_lock:
         if cancel.is_set():
             raise StartCancelled("Model start cancelled")
@@ -315,8 +339,7 @@ def _launch(model_id: str, context: int | None, util: float | None, graphs: bool
             device_requests=[DeviceRequest(count=-1, capabilities=[["gpu"]])],
             ports={"8000/tcp": HOST_PORT}, network=NETWORK, environment=env,
             volumes={CACHE_SOURCE: {"bind": "/root/.cache/huggingface", "mode": "rw"}},
-            labels={"vllm-hub.model": model_id, "vllm-hub.context": str(context), "vllm-hub.util": f"{util:.2f}",
-                    "vllm-hub.managed": "true"},
+            labels=labels,
         )
     return {"model": model_id, "context": context, "util": util, "args": args, "image": image}
 

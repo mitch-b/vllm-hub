@@ -42,3 +42,12 @@ def test_explicit_recipe_limit_overrides_config_but_preserves_margin(tmp_path, m
     assert capacity.auto_context("org/model", 0.9, 1_000_000) == 872448
     capacity.record("org/model", 0.9, 2000000)
     assert capacity.auto_context("org/model", 0.9, 1_000_000) == 1_000_000
+
+
+def test_mtp_capacity_is_recorded_separately(tmp_path, monkeypatch):
+    monkeypatch.setattr(capacity, "STATE", tmp_path / "capacity.json")
+    capacity.record("org/m", 0.9, 100000)
+    assert capacity.kv_tokens("org/m", 0.9, mtp=True) == 90000  # draft layers need KV space
+    capacity.record("org/m", 0.9, 80000, mtp=True)
+    assert capacity.kv_tokens("org/m", 0.9, mtp=True) == 80000
+    assert capacity.kv_tokens("org/m", 0.9) == 100000

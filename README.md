@@ -12,7 +12,7 @@ There is one Compose file and no platform-specific setup flag.
 - **Automatic backend and catalog**: GPU-rated CUDA coding models on NVIDIA hosts; portable GGUF recommendations on Model Runner hosts, without misleading VRAM-fit claims.
 - **Search Hugging Face** or paste a model reference.
 - **Pull progress**: file bytes, speed and ETA, with cancel. The Library refreshes on completion even after a reload or missed poll. Each model appears once in the Library, including while downloading. Run another cached model while a download continues in the background; **Download & run** still switches to the new model when it finishes. Already-cached files are skipped. Hugging Face snapshots verify selected files before becoming available; Model Runner downloads verify that the model was registered.
-- **Run / Stop** with automatic context defaults and backend-specific configuration. CUDA vLLM also sets GPU memory use, KV-cache dtype, tool-call and reasoning parsers per model family; you can enable CUDA graphs.
+- **Run / Stop** with automatic context defaults and backend-specific configuration. CUDA vLLM also sets GPU memory use, KV-cache dtype, tool-call and reasoning parsers per model family; you can enable CUDA graphs, raise parallel requests and turn on MTP speculative decoding ([serving settings](#serving-settings)).
 - **Local models**: list and delete what's cached.
 - **Quick test chat** on either backend; live vLLM logs on CUDA.
 - **Activity** on CUDA: live tokens/s, active requests and KV-cache use while a model is serving, with callers and recent requests one click away.
@@ -143,6 +143,23 @@ concurrency and the engine affect actual capacity. Native previews show the
 reported GGUF context maximum and an Auto default of up to 8K, not a hardware-fit
 claim. Metadata is cached for ten minutes; read failures are logged and surfaced
 in model details without preventing catalog browsing.
+
+### Serving settings
+
+On CUDA vLLM, the Run dialog's **Advanced** section (and `POST /api/run`) sets these per model; the choices are remembered for the next run:
+
+| Setting | API field | Auto |
+|---|---|---|
+| Parallel requests (`--max-num-seqs`, 1–16 in the UI, up to 64 via the API) | `max_seqs` | 2, or 4 with a model recipe. Extra requests queue. Copilot subagents run in parallel, so 4 or more helps. |
+| MTP speculative decoding (draft tokens; shown only for checkpoints with MTP heads or a recipe) | `mtp` (`0` = off) | On with a recipe, otherwise off. Drafting ahead usually speeds up replies; MTP capacity is learned separately. |
+| CUDA graphs | `graphs` | Off, or on with a recipe. |
+| GPU memory share | `util` | Picked for your GPU. |
+
+The context window offers 256K for models that support it. Requests report cached prompt tokens in `usage.prompt_tokens_details` (`--enable-prompt-tokens-details`), so clients can show prefix-cache reads.
+
+### Qwen4
+
+Official `Qwen/Qwen4-*` and `nvidia/Qwen4-*` checkpoints get a recipe automatically, because no stable vLLM release supports Qwen4 yet: the hub pulls vLLM's `qwen4` preview image and applies the `qwen4` reasoning and tool parsers, FP8 KV cache, text-only serving, MTP with three draft tokens and `--trust-remote-code` (which is why only the official publishers qualify). Qwen4 keeps a lookup table of about 20 GB in system RAM, so on unified memory (DGX Spark / GB10) the GPU share defaults to 0.65. Auto context targets 256K on machines with at least 80 GB of GPU memory (64K otherwise); 512K and 1M are selectable.
 
 ### Nemotron Super on a 128 GB DGX Spark / GB10
 
@@ -294,6 +311,8 @@ For history beyond 15 minutes or alerting, point your own Prometheus (or Grafana
 ## API
 
 `GET /api/system` · `GET /api/search?q=` · `GET /api/recommended` · `GET|DELETE /api/models` · `POST /api/pull` · `GET /api/jobs` · `POST /api/jobs/{id}/cancel` · `POST /api/run` · `POST /api/stop` · `GET /api/logs` · `GET /api/activity` · `POST /api/chat` · `GET /api/version?refresh=1` · `POST /api/update` · `GET /healthz`
+
+`POST /api/run` takes `repo_id` plus optional `context`, `util`, `graphs`, `max_seqs`, `mtp` (see [Serving settings](#serving-settings)) and `extra` vLLM flags.
 
 `GET /api/system` reports `hosting.backend` (`cuda`, `model-runner`, or null),
 `hosting.local_inference` (`available`, `reason`, `message`) and

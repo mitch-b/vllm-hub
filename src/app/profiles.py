@@ -33,6 +33,10 @@ SPARK_ENV = {
     "VLLM_FLASHINFER_ALLREDUCE_BACKEND": "trtllm",
     "VLLM_USE_FLASHINFER_MOE_FP4": "0",
 }
+# vLLM's Qwen4 preview image (2026-12-03), pinned by digest; no stable release supports Qwen4 yet.
+QWEN4_IMAGE = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
+QWEN4_CONTEXT = 1_048_576
+QWEN4_ENV = {"VLLM_USE_RUST_FRONTEND": "1", "VLLM_ENGINE_READY_TIMEOUT_S": "1800"}
 
 
 def spark_recipe(model_id: str, gpu: dict | None) -> bool:
@@ -41,24 +45,56 @@ def spark_recipe(model_id: str, gpu: dict | None) -> bool:
                 and gpu["total_mib"] >= 110 * 1024)
 
 
+def qwen4_model(model_id: str) -> bool:
+    # Only official publishers: the recipe enables --trust-remote-code.
+    return bool(re.match(r"(?:Qwen|nvidia)/Qwen4-", model_id))
+
+
+def has_recipe(model_id: str) -> bool:
+    return model_id == NEMOTRON_SUPER or qwen4_model(model_id)
+
+
 def launch_profile(model_id: str, gpu: dict | None) -> dict | None:
-    if not spark_recipe(model_id, gpu):
-        return None
-    return {"name": "NVIDIA DGX Spark recipe", "max_context": SPARK_CONTEXT,
-            "default_context": SPARK_CONTEXT, "graphs": True}
+    """Model-specific engine image and defaults that replace the generic launch settings."""
+    if spark_recipe(model_id, gpu):
+        return {"name": "NVIDIA DGX Spark recipe", "max_context": SPARK_CONTEXT,
+                "default_context": SPARK_CONTEXT, "graphs": True, "util": 0.90, "max_seqs": 4, "mtp": 3,
+                "image": SPARK_IMAGE, "env": SPARK_ENV}
+    if gpu and qwen4_model(model_id):
+        # Qwen4 keeps a ~20 GB lookup table in host RAM, so unified memory needs a lower GPU share.
+        return {"name": "Qwen4 recipe", "max_context": QWEN4_CONTEXT,
+                "default_context": 262144 if gpu["total_mib"] >= 80 * 1024 else 65536,
+                "graphs": True, "util": 0.65 if gpu.get("unified_memory") else 0.90, "max_seqs": 4, "mtp": 3,
+                "image": QWEN4_IMAGE, "env": QWEN4_ENV}
+    return None
 
 
-def spark_flags(parser_path: str) -> list[str]:
+def mtp_config(tokens: int, **extra) -> str:
+    return json.dumps({"method": "mtp", "num_speculative_tokens": tokens, **extra})
+
+
+def spark_flags(parser_path: str, mtp: int = 3) -> list[str]:
+    speculative = (["--speculative_config", mtp_config(mtp, model=SPARK_MTP, moe_backend="triton")]
+                   if mtp else [])
     return [
         "--async-scheduling", "--dtype", "auto",
         "--tensor-parallel-size", "1", "--pipeline-parallel-size", "1", "--data-parallel-size", "1",
         "--trust-remote-code", "--enable-chunked-prefill", "--moe-backend", "marlin",
         "--mamba_ssm_cache_dtype", "float16", "--quantization", "fp4",
-        "--speculative_config", json.dumps({
-            "method": "mtp", "num_speculative_tokens": 3, "model": SPARK_MTP, "moe_backend": "triton",
-        }),
+        *speculative,
         "--reasoning-parser-plugin", parser_path, "--reasoning-parser", "super_v3",
         "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder",
+    ]
+
+
+def qwen4_flags(mtp: int = 3) -> list[str]:
+    speculative = (["--speculative-config", mtp_config(mtp, index_share_for_mtp_iteration=True)]
+                   if mtp else [])
+    return [
+        "--trust-remote-code", "--language-model-only", "--disable-flashinfer-autotune",
+        "--attention-config.indexer_kv_dtype", "fp8",
+        "--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4",
+        *speculative,
     ]
 
 
@@ -160,6 +196,7 @@ def build_vllm_args(model_id: str, context: int, util: float, graphs: bool = Fal
         "--model", model_id, "--served-model-name", served_name(model_id),
         "--max-model-len", str(context), "--kv-cache-dtype", "fp8",
         "--gpu-memory-utilization", f"{util:.2f}", "--max-num-seqs", str(max_seqs),
+        "--enable-prompt-tokens-details",  # clients see cached prompt tokens in usage
         *(model_flags(model_id) if flags is None else flags),
     ]
     if not graphs:
