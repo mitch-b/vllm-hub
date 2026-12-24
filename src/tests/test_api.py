@@ -527,6 +527,59 @@ def test_non_spark_run_keeps_generic_settings(api, runtime, monkeypatch):
     assert "VLLM_ALLOW_LONG_MAX_MODEL_LEN" not in runtime.runs[0]["environment"]
 
 
+def option(args, flag):
+    return args[args.index(flag) + 1]
+
+
+def test_run_applies_parallel_requests_and_mtp(api, runtime, monkeypatch):
+    monkeypatch.setattr(capacity, "has_mtp", lambda model: True)
+    response = api.post("/api/run", json={"repo_id": "org/m", "context": 8192, "max_seqs": 6, "mtp": 3})
+    assert response.status_code == 200
+    assert option(runtime.args, "--max-num-seqs") == "6"
+    assert json.loads(option(runtime.args, "--speculative-config")) == {"method": "mtp", "num_speculative_tokens": 3}
+    assert "--enable-prompt-tokens-details" in runtime.args
+    state = api.get("/api/system").json()["vllm"]
+    assert state["max_seqs"] == 6 and state["mtp"] == 3
+
+
+def test_run_defaults_to_two_parallel_requests_without_mtp(api, runtime):
+    assert api.post("/api/run", json={"repo_id": "org/m", "context": 8192}).status_code == 200
+    assert option(runtime.args, "--max-num-seqs") == "2"
+    assert "--speculative-config" not in runtime.args
+
+
+def test_run_rejects_mtp_without_draft_heads_before_stopping(api, runtime, monkeypatch):
+    assert api.post("/api/run", json={"repo_id": "org/old", "context": 8192}).status_code == 200
+    old = runtime.current
+    monkeypatch.setattr(capacity, "has_mtp", lambda model: False)
+    response = api.post("/api/run", json={"repo_id": "org/m", "mtp": 3})
+    assert response.status_code == 400 and "MTP" in response.json()["detail"]
+    assert runtime.current is old
+
+
+@pytest.mark.parametrize("body", [{"max_seqs": 0}, {"max_seqs": 65}, {"mtp": -1}, {"mtp": 9}])
+def test_run_rejects_out_of_range_serving_options(api, body):
+    assert api.post("/api/run", json={"repo_id": "org/m", **body}).status_code == 422
+
+
+@pytest.mark.parametrize("mtp,tokens", [(None, 3), (0, None), (5, 5)])
+def test_qwen4_run_uses_recipe(api, spark, mtp, tokens):
+    response = api.post("/api/run", json={"repo_id": "Qwen/Qwen4-35B-A3B-FP8", "mtp": mtp})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["context"] == 262144 and body["util"] == 0.65
+    assert spark.image == profiles.QWEN4_IMAGE
+    assert spark.runs[0]["environment"] == profiles.QWEN4_ENV
+    args = spark.args
+    assert option(args, "--max-num-seqs") == "4"
+    assert option(args, "--tool-call-parser") == option(args, "--reasoning-parser") == "qwen4"
+    assert "--enforce-eager" not in args
+    if tokens:
+        assert json.loads(option(args, "--speculative-config"))["num_speculative_tokens"] == tokens
+    else:
+        assert "--speculative-config" not in args
+
+
 def test_spark_image_pull_failure_is_reported(api, spark):
     def fail(image):
         raise APIError("Recipe image could not be pulled")

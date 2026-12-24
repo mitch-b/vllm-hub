@@ -21,6 +21,15 @@ def test_spark_recipe_is_exact_model_and_hardware(model, gpu, expected):
     assert bool(p.launch_profile(model, gpu)) is expected
 
 
+@pytest.mark.parametrize("model,expected", [
+    ("Qwen/Qwen4-35B-A3B-FP8", True), ("nvidia/Qwen4-35B-A3B-NVFP4", True),
+    ("community/Qwen4-35B-A3B-FP8", False), ("Qwen/Qwen3.8-27B-FP8", False),
+])
+def test_qwen4_recipe_only_for_official_publishers(model, expected):
+    gpu = {"name": "NVIDIA GB10", "total_mib": 124000, "unified_memory": True, "gpu_count": 1}
+    assert bool(p.launch_profile(model, gpu)) is expected
+
+
 def test_weights_gib_counts_packed_int4_as_i32():
     # the Hub reports 8 INT4 params per packed I32 word, so I32 weighs 0.5 byte per counted param
     gib = p.weights_gib({"I32": 31_406_948_352, "BF16": 4_523_902_832, "F32": 20_971_520})

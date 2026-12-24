@@ -36,6 +36,8 @@ class RunRequest(BaseModel):
     graphs: bool | None = None
     extra: list[str] = []
     weights_gib: float | None = None
+    max_seqs: int | None = Field(default=None, ge=1, le=64)
+    mtp: int | None = Field(default=None, ge=0, le=8)  # MTP draft tokens; 0 = off, None = default
 
 
 class ChatRequest(BaseModel):
@@ -102,10 +104,13 @@ def models():
     out = []
     for m in downloads.cached_models():
         profile = profiles.launch_profile(m["id"], gpu)
-        learned = (capacity.auto_context(m["id"], 0.90, profile["max_context"]) if profile
+        learned = (capacity.auto_context(m["id"], profile["util"], profile["default_context"]) if profile
                    else capacity.auto_context(m["id"], 0.90))
         m["context_hint"] = learned or (profiles.choose_context(m["size_gib"], total, 0.85) if total else 8192)
         m["context_learned"] = bool(learned)
+        if maximum := capacity.model_max_len(m["id"]):
+            m["max_context"] = maximum
+        m["mtp"] = bool(capacity.has_mtp(m["id"]))
         if profile:
             m.update(launch_profile=profile, max_context=profile["max_context"],
                      context_hint=learned or profile["default_context"])
@@ -156,7 +161,8 @@ def cancel_job(job_id: str):
 @app.post("/api/run")
 def run(req: RunRequest):
     try:
-        return hosting.engine().start(req.repo_id, req.context, req.util, req.graphs, req.extra, req.weights_gib)
+        return hosting.engine().start(req.repo_id, req.context, req.util, req.graphs, req.extra, req.weights_gib,
+                                      req.max_seqs, req.mtp)
     except (runner.StartCancelled, runner.GPUUnavailable) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:

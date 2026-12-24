@@ -24,7 +24,10 @@
       "name": "NVIDIA DGX Spark recipe",
       "max_context": 1000000,
       "default_context": 1000000,
-      "graphs": true
+      "graphs": true,
+      "util": 0.9,
+      "max_seqs": 4,
+      "mtp": 3
     }
   }
 }
