@@ -7,7 +7,7 @@ import pytest
 from docker.errors import APIError, NotFound
 from fastapi.testclient import TestClient
 
-from app import downloads, gpu, hosting, main, model_runner, runner
+from app import downloads, gpu, hosting, main, model_runner, native_activity, runner
 
 
 class ImmediateThread:
@@ -20,7 +20,7 @@ class ImmediateThread:
 
 @pytest.fixture
 def native(monkeypatch, tmp_path):
-    state = SimpleNamespace(calls=[], loaded=[], block=None, release=None, fail=None,
+    state = SimpleNamespace(calls=[], loaded=[], requests=[], block=None, release=None, fail=None,
                             progress=b'{"id":"weights","progressDetail":{"current":100,"total":100}}\n')
     conn = {"url": "http://native.test/", "engines": {"llama.cpp": "Running: llama.cpp metal"}}
     model = {
@@ -43,6 +43,9 @@ def native(monkeypatch, tmp_path):
             return httpx.Response(200, json=conn["engines"])
         if request.url.path == "/engines/ps":
             return httpx.Response(200, json=state.loaded)
+        if request.url.path == "/engines/requests":
+            return httpx.Response(200, json=[{"count": len(state.requests), "model": "sha256:fixture",
+                                              "records": state.requests}] if state.requests else [])
         if request.url.path == "/engines/_configure":
             return httpx.Response(202)
         if request.url.path == "/engines/unload":
@@ -92,7 +95,7 @@ def test_native_system_auto_selects_metal_without_nvidia(native, monkeypatch):
     assert body["hosting"]["accelerator"] == "Metal"
     assert body["hosting"]["local_inference"]["available"]
     assert body["hosting"]["features"] == {
-        "cuda_options": False, "logs": False, "activity": False, "gpu_fit": False,
+        "cuda_options": False, "logs": False, "activity": True, "gpu_fit": False,
     }
     assert body["vllm"]["state"] == "stopped"
 
@@ -142,7 +145,7 @@ def test_native_run_chat_stop_and_restart_use_only_owned_model(native):
     assert runtime["url"] == "http://localhost:12434/engines/v1"
     chat = native.api.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}]}).json()
     assert chat["content"] == "Native answer"
-    assert native.api.get("/api/activity").json()["supported"] is False
+    assert native.api.get("/api/activity").json()["backend"] == "model-runner"
     assert "Docker Desktop" in native.api.get("/api/logs").text
     # Reloading the hub uses persisted selection, not its in-memory startup timer.
     saved = model_runner.STATE.read_text()
@@ -483,3 +486,56 @@ def test_model_runner_auto_discovery_socket_fallback_and_cache(monkeypatch):
     assert len(calls) == 3
     assert calls[0][0]["socket"] is True
     assert model_runner._discovery["error"] == "Desktop proxy is unavailable"
+
+
+def _record(t, agent, request, response=None, status=200):
+    row = {"id": f"sha256:fixture_{int(t * 1e9)}", "model": "ai/qwen3:0.6B-Q4_K_M", "method": "POST",
+           "url": "/engines/v1/chat/completions", "request": json.dumps(request), "timestamp": int(t),
+           "status_code": status, "user_agent": agent}
+    if response is not None:
+        row["response"] = response if isinstance(response, str) else json.dumps(response)
+    return row
+
+
+def test_native_activity_from_model_runner_request_log(native, monkeypatch):
+    import time
+    native_activity.reset()
+    model = native.model["tags"][0]
+    native.api.post("/api/run", json={"repo_id": model})
+    now = time.time()
+    monkeypatch.setattr(model_runner, "selected_started", lambda: now - 60)
+    ask = {"model": model, "messages": [{"role": "user", "content": "secret prompt"}]}
+    native.requests = [
+        _record(now - 30, "vllm-hub", {"model": model, "messages": []}, {}),  # the hub's own preload
+        _record(now - 12, "GitHubCopilotChat/0.30", {**ask, "stream": True}, {
+            "choices": [{"message": {"content": "secret answer"}}],
+            "timings": {"cache_n": 30, "prompt_n": 70, "prompt_ms": 500.0, "predicted_n": 200, "predicted_ms": 2000.0},
+        }),
+        _record(now - 8, "OpenAI/Python 1.0", ask, {"usage": {"prompt_tokens": 10, "completion_tokens": 5}}),
+        _record(now - 6, "curl/8.7.1", ask, "model failed", status=500),
+        _record(now - 1, "GitHubCopilotChat/0.30", ask),  # still generating
+    ]
+    native_activity.sample(now)
+    native_activity.sample(now)  # records seen twice are counted once
+    response = native.api.get("/api/activity")
+    body = response.json()
+    assert body["serving"] and body["backend"] == "model-runner"
+    assert ("GET", "/engines/requests", None) in native.calls
+    assert body["current"]["running"] == 1
+    assert body["current"]["kv_cache"] is None and body["current"]["waiting"] is None
+    assert set(body["unavailable"]) == {"kv_cache", "queue", "client_address"}
+    t = body["totals"]
+    assert (t["requests"], t["errors"], t["timed_requests"]) == (2, 1, 1)
+    assert (t["prompt_tokens"], t["generation_tokens"]) == (110, 205)
+    assert (t["avg_prompt_s"], t["avg_latency_s"], t["avg_gen_tps"], t["prefix_cache_hit"]) == (0.5, 2.5, 100.0, 0.3)
+    # 70 new prompt tokens over 0.5s and 200 decoded tokens over 2s, spread across sample intervals.
+    assert round(sum(s["prompt_tps"] for s in body["history"]) * native_activity.INTERVAL) == 70
+    assert round(sum(s["gen_tps"] for s in body["history"]) * native_activity.INTERVAL) == 200
+    assert {c["label"]: c["requests"] for c in body["callers"]} == {
+        "GitHub Copilot": 2, "OpenAI Python SDK": 1, "curl": 1}
+    assert [r.get("done") for r in body["recent"]] == [False, True, True, True]
+    assert body["recent"][2]["gen_tokens"] == 5 and "gen_tps" not in body["recent"][2]
+    assert "secret" not in response.text and "vLLM Hub" not in response.text
+    native.api.post("/api/stop")
+    native_activity.sample(now + 5)
+    assert native.api.get("/api/activity").json()["serving"] is False

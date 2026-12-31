@@ -9,7 +9,7 @@ import pytest
 from docker.errors import APIError, NotFound
 from fastapi.testclient import TestClient
 
-from app import capacity, downloads, hf, hosting, main, model_runner, profiles, runner
+from app import capacity, downloads, hf, hosting, main, model_runner, native_activity, profiles, runner
 
 GPU = {"name": "Test GPU", "total_mib": 24564, "used_mib": 1000, "driver": "1", "gpu_count": 1}
 INDEX = Path(main.STATIC / "index.html").read_text(encoding="utf-8")
@@ -183,8 +183,8 @@ def test_native_api_system_and_diagnostics(native_api, monkeypatch):
     body = native_api.get("/api/system").json()
     assert body["vllm"] == runtime
     assert body["hosting"]["accelerator"] == "Metal"
-    assert not any(body["hosting"]["features"].values())
-    assert native_api.get("/api/activity").json()["supported"] is False
+    assert [k for k, v in body["hosting"]["features"].items() if v] == ["activity"]
+    assert native_api.get("/api/activity").json() == native_activity.snapshot()
     assert "Docker Desktop" in native_api.get("/api/logs").text
 
 

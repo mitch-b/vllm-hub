@@ -13,6 +13,7 @@ description: How to make and ship any change to vLLM Hub - layout, local validat
   - `downloads.py`: Hugging Face pulls.
   - `profiles.py`, `capacity.py`: sizing.
   - `activity.py`: live caller activity sampled from vLLM's `/metrics` and access log.
+  - `native_activity.py`: the same for Docker Model Runner, from its `/engines/requests` log.
   - `updates.py`, `updater.py`: self-update.
 - `src/app/static/index.html`: the entire UI (vanilla JS, no build step).
 - `src/tests/`: the pytest suite, `check_ui.mjs`, and `ui/` (Playwright screenshots).

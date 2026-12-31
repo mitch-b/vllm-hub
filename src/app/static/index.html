@@ -185,7 +185,7 @@ table.mini th { position: sticky; top: 0; background: var(--surface); border-top
 table.mini .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.mini td.path { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
 table.mini .mono { font-size: 12px; }
-.who .ip { color: var(--subtle); margin-left: 6px; font-family: var(--mono); font-size: 12px; }
+.who .ip { color: var(--subtle); margin-left: 6px; font-family: var(--mono); font-size: 12px; display: inline-block; max-width: 13ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* Playground */
 .chat { display: grid; gap: 12px; }
@@ -1185,35 +1185,41 @@ function tile(a, label, value, unit, pick, floor) {
   return `<div class="tile" title="Last ${Math.round(a.window / 60)} min, peak ${fmtRate(peak)}${unit === '%' ? '%' : ' ' + unit.split(' ')[0]}">
     <div class="k">${label}</div><div class="v">${value}<small>${unit}</small></div>${spark(a, pick, Math.max(floor, peak))}</div>`;
 }
-const caller = c => `<span class="who"><b>${esc(c.label || 'Network client')}</b><span class="ip">${esc(c.client)}</span></span>`;
+const caller = c => `<span class="who"><b>${esc(c.label || 'Network client')}</b><span class="ip" title="${esc(c.client)}">${esc(c.client)}</span></span>`;
 function renderActivity() {
   const summary = $('#actSummary'), el = $('#actBody'), a = S.act;
   if (!a?.serving) {
-    if (summary) summary.innerHTML = a ? `<div class="subtle">Collecting the first samples from vLLM…</div>` : `<div class="skeleton" style="height:120px"></div>`;
+    if (summary) summary.innerHTML = a ? `<div class="subtle">Collecting the first samples from ${a.backend === 'model-runner' ? 'Model Runner' : 'vLLM'}…</div>` : `<div class="skeleton" style="height:120px"></div>`;
     el.innerHTML = `<div class="subtle">Requests appear here as they arrive.</div>`;
     return;
   }
-  const c = a.current, t = a.totals, load = s => s.running + s.waiting;
+  const c = a.current, t = a.totals, load = s => s.running + (s.waiting || 0), native = a.backend === 'model-runner';
   const facts = [`${fmtNum(t.requests)} requests served`, `${fmtNum(t.prompt_tokens)} tokens in · ${fmtNum(t.generation_tokens)} out`,
-    t.avg_ttft_s != null && `Avg first token ${fmtSecs(t.avg_ttft_s)}`, t.avg_latency_s != null && `Avg request ${fmtSecs(t.avg_latency_s)}`,
-    t.prefix_cache_hit != null && `Prefix cache hit ${Math.round(t.prefix_cache_hit * 100)}%`].filter(Boolean);
+    t.errors && `${fmtNum(t.errors)} failed`,
+    t.avg_ttft_s != null && `Avg first token ${fmtSecs(t.avg_ttft_s)}`, t.avg_prompt_s != null && `Avg prompt processing ${fmtSecs(t.avg_prompt_s)}`,
+    t.avg_latency_s != null && `Avg request ${fmtSecs(t.avg_latency_s)}`,
+    t.prefix_cache_hit != null && `${native ? 'Prompt cache reuse' : 'Prefix cache hit'} ${Math.round(t.prefix_cache_hit * 100)}%`].filter(Boolean);
   const callers = a.callers.length ? `<div class="scroll"><table class="mini"><thead><tr><th>Caller</th><th class="num">Requests</th><th class="num">Errors</th><th class="num">Last seen</th></tr></thead><tbody>
       ${a.callers.map(x => `<tr><td>${caller(x)}</td><td class="num">${x.requests}</td><td class="num">${x.errors ? `<span class="badge bad">${x.errors}</span>` : '0'}</td><td class="num subtle">${ago(a.now, x.last_seen)}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="subtle">No requests yet. Point Copilot or any OpenAI client at the base URL above.</div>`;
-  const recent = a.recent.length ? `<div class="scroll"><table class="mini"><thead><tr><th>When</th><th>Caller</th><th>Request</th><th class="num">Status</th></tr></thead><tbody>
-      ${a.recent.map(r => `<tr><td class="subtle">${ago(a.now, r.t)}</td><td>${esc(r.label || r.client)}</td><td class="path mono" title="${esc(r.method + ' ' + r.path)}">${esc(r.method)} ${esc(r.path)}</td>
-        <td class="num"><span class="badge ${r.status >= 400 ? 'bad' : 'ok'}">${r.status}</span></td></tr>`).join('')}
+  const recent = a.recent.length ? `<div class="scroll"><table class="mini"><thead><tr><th>When</th><th>Caller</th><th>Request</th>${native ? '<th class="num">Output</th>' : ''}<th class="num">Status</th></tr></thead><tbody>
+      ${a.recent.map(r => `<tr><td class="subtle">${ago(a.now, r.t)}</td><td>${esc(r.label || r.client)}</td><td class="path mono" title="${esc(r.method + ' ' + r.path)}">${esc(r.method)} ${esc(r.path)}</td>${native ? `<td class="num subtle"${r.gen_tps != null ? ` title="${fmtRate(r.gen_tps)} tok/s"` : ''}>${r.gen_tokens != null ? fmtNum(r.gen_tokens) + ' tok' : '—'}</td>` : ''}
+        <td class="num">${r.done === false && r.status < 400 ? '<span class="badge">running</span>' : `<span class="badge ${r.status >= 400 ? 'bad' : 'ok'}">${r.status}</span>`}</td></tr>`).join('')}
     </tbody></table></div>` : `<div class="subtle">Requests appear here as they arrive.</div>`;
   if (summary) summary.innerHTML = `<div class="tiles">
       ${tile(a, 'Generating', fmtRate(c.gen_tps), 'tok/s', s => s.gen_tps, 1)}
       ${tile(a, 'Prompt', fmtRate(c.prompt_tps), 'tok/s', s => s.prompt_tps, 1)}
       ${tile(a, 'Requests', c.running, c.waiting ? `active · ${c.waiting} queued` : 'active', load, 1)}
-      ${tile(a, 'KV cache', Math.round(c.kv_cache * 100), '%', s => s.kv_cache * 100, 100)}
+      ${native ? tile(a, 'Per request', t.avg_gen_tps != null ? fmtRate(t.avg_gen_tps) : '—', 'tok/s', s => s.decode_tps, 1)
+        : tile(a, 'KV cache', Math.round(c.kv_cache * 100), '%', s => s.kv_cache * 100, 100)}
     </div>
     <div class="facts">${facts.map(f => `<span class="badge">${esc(f)}</span>`).join('')}</div>`;
   el.innerHTML = `<div class="act-cols"><div><h4>Callers</h4>${callers}</div><div><h4>Recent requests</h4>${recent}</div></div>
-    <div class="subtle">Sampled every ${a.interval}s from vLLM's metrics and access log, kept in memory for ${Math.round(a.window / 60)} min. Callers on this computer share one address.
-      For long-term dashboards, scrape <code>${esc(a.metrics_url)}</code> with Prometheus or Grafana.</div>`;
+    ${native ? `<div class="subtle">Sampled every ${a.interval}s from Docker Model Runner's request log, kept in memory for ${Math.round(a.window / 60)} min.
+      Rates and latency come from the engine's per-request timings${t.timed_requests < t.requests ? ` (${fmtNum(t.timed_requests)} of ${fmtNum(t.requests)} requests reported them)` : ''}, so a response is counted when it finishes.
+      Callers are identified by User-Agent. Not available from Model Runner: KV-cache use, queued requests and caller addresses.</div>`
+    : `<div class="subtle">Sampled every ${a.interval}s from vLLM's metrics and access log, kept in memory for ${Math.round(a.window / 60)} min. Callers on this computer share one address.
+      For long-term dashboards, scrape <code>${esc(a.metrics_url)}</code> with Prometheus or Grafana.</div>`}`;
 }
 async function loadActivity() {
   if (phase() !== 'ready' || !feature('activity')) { S.act = null; return; }

@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, capacity, downloads, hf, hosting, model_runner, profiles, runner, updates
+from . import activity, capacity, downloads, hf, hosting, model_runner, native_activity, profiles, runner, updates
 from .gpu import gpu_info
 
 
@@ -19,6 +19,7 @@ from .gpu import gpu_info
 async def lifespan(_app):
     Thread(target=updates.warm, daemon=True).start()  # remember our image before any pull moves its tag
     Thread(target=activity.loop, daemon=True).start()
+    Thread(target=native_activity.loop, daemon=True).start()
     Thread(target=model_runner.resume, daemon=True).start()
     if updates.AUTO:
         Thread(target=updates.auto_loop, daemon=True).start()
@@ -60,7 +61,7 @@ def system():
             "message": "Docker is unreachable. Check Docker and the /var/run/docker.sock mount.",
         }
     host["features"] = {"cuda_options": host["backend"] == "cuda", "logs": host["backend"] == "cuda",
-                        "activity": host["backend"] == "cuda", "gpu_fit": host["backend"] == "cuda"}
+                        "activity": host["backend"] in ("cuda", "model-runner"), "gpu_fit": host["backend"] == "cuda"}
     return {
         "gpu": gpu,
         "recommended_util": profiles.choose_util(gpu["total_mib"], gpu["used_mib"]) if gpu else None,
@@ -194,7 +195,7 @@ def logs():
 @app.get("/api/activity")
 def get_activity():
     if hosting.detect()["backend"] == "model-runner":
-        return {"serving": False, "supported": False, "reason": "Activity sampling requires the CUDA vLLM backend."}
+        return native_activity.snapshot()
     return activity.snapshot()
 
 

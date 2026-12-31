@@ -748,7 +748,7 @@ def macos(b):
     p.wait_for_function("S.sys.vllm.ready")
     assert requests[0]["graphs"] is False and requests[0]["util"] is None
     assert requests[0]["context"] is None
-    assert p.locator('#rtMain [data-target="activity"]').count() == 0
+    assert p.locator('#rtMain [data-target="activity"]').count() == 1
     assert p.locator('#rtMain [data-target="console"]').count() == 0
     toggle(p, "connect")
     p.wait_for_selector("#cliCode")
@@ -759,6 +759,22 @@ def macos(b):
     limits = p.evaluate("tokenLimits()")
     assert limits["prompt"] + limits["out"] == 8192
     toggle(p, "connect")
+    return p
+
+
+def macos_activity(b):
+    p = macos(b)
+    p.wait_for_selector("#actSummary svg.spark path.line")
+    summary = p.locator("#actSummary").inner_text()
+    assert "26 requests served" in summary and "Prompt cache reuse 72%" in summary, summary
+    assert "KV cache" not in summary and "PER REQUEST" in summary.upper()
+    toggle(p, "activity")
+    p.wait_for_selector("#actBody table.mini")
+    text = p.locator("#actBody").inner_text()
+    assert "GitHub Copilot" in text and "running" in text, text
+    assert "Not available from Model Runner: KV-cache use" in text
+    p.evaluate("$('#toasts').replaceChildren()")
+    p.locator("#activity").scroll_into_view_if_needed()
     return p
 
 
@@ -880,8 +896,8 @@ SCENES = {
               discover, discover_sort, discover_mobile,
               downloading, downloading_run,
               download_finalizing, download_completion, console, starting, startup_failure, warming, capturing,
-              cancelled_start, console_recovery, update, macos, macos_mobile, native_discover, macos_start_failed,
-              macos_connection_lost, no_gpu, no_docker)
+              cancelled_start, console_recovery, update, macos, macos_activity, macos_mobile, native_discover,
+              macos_start_failed, macos_connection_lost, no_gpu, no_docker)
 }
 
 
