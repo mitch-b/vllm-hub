@@ -35,11 +35,13 @@ RECOMMENDED = {
 OFFICIAL_PUBLISHERS = {"Qwen", "google", "meta-llama", "mistralai", "deepseek-ai", "microsoft", "HuggingFaceTB"}
 CONVERTERS = {"unsloth", "ggml-org"}
 logger = logging.getLogger(__name__)
+USER_AGENT = "vllm-hub"  # lets Activity tell the playground apart from callers
 
 
 def _http(connection: dict, timeout: float = 10) -> httpx.Client:
     transport = httpx.HTTPTransport(uds="/var/run/docker.sock") if connection.get("socket") else None
-    return httpx.Client(base_url=connection["url"], transport=transport, timeout=timeout, trust_env=False)
+    return httpx.Client(base_url=connection["url"], transport=transport, timeout=timeout, trust_env=False,
+                        headers={"User-Agent": USER_AGENT})
 
 
 def request(connection: dict, method: str, path: str, **kwargs) -> httpx.Response:
@@ -287,6 +289,19 @@ def _save(selection: dict) -> None:
 def selected_model() -> str | None:
     with _lock:
         return _load().get("model")
+
+
+def selected_started() -> float | None:
+    with _lock:
+        return _load().get("started_at")
+
+
+def recorded_requests(model: str) -> list[dict]:
+    """Model Runner's recent request records for one model (in-flight ones have no response yet)."""
+    rows = request(connection(), "GET", "engines/requests", params={"model": model}).json()
+    if not isinstance(rows, list):
+        raise ValueError("Model Runner returned invalid request records")
+    return [r for row in rows if isinstance(row, dict) for r in (row.get("records") or []) if isinstance(r, dict)]
 
 
 def _record_error(selection: dict, message: str) -> None:

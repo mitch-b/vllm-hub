@@ -15,7 +15,7 @@ There is one Compose file and no platform-specific setup flag.
 - **Run / Stop** with automatic context defaults and backend-specific configuration. CUDA vLLM also sets GPU memory use, KV-cache dtype, tool-call and reasoning parsers per model family; you can enable CUDA graphs, raise parallel requests and turn on MTP speculative decoding ([serving settings](#serving-settings)).
 - **Local models**: list and delete what's cached.
 - **Quick test chat** on either backend; live vLLM logs on CUDA.
-- **Activity** on CUDA: live tokens/s, active requests and KV-cache use while a model is serving, with callers and recent requests one click away.
+- **Activity**: live tokens/s and active requests while a model is serving (plus KV-cache use on CUDA), with callers and recent requests one click away. Works with CUDA vLLM and Docker Model Runner.
 
 For Hugging Face snapshots, progress counts reconstructed file bytes rather
 than counting network transfers again. **Finalizing snapshot** means the bytes
@@ -105,7 +105,7 @@ does not install Homebrew packages or launch arbitrary host commands.
 
 The UI chooses the matching model catalog and cache automatically, offers
 **Download & run**, **Run**, **Stop**, chat and Connect for both backends, and
-hides CUDA-only options, GPU-fit claims, Console and Activity on native engines.
+hides CUDA-only options, GPU-fit claims and Console on native engines.
 Native Auto context uses a conservative 8K default, capped by model metadata;
 it does not reuse the CUDA KV-cache estimate or memory utilization flags.
 When metadata omits the maximum context, it is reported as unknown rather than
@@ -285,13 +285,15 @@ error; it is `null` once ready or exited.
 
 ### Activity
 
-Activity is available only on CUDA vLLM. Native engine diagnostics remain in Docker Desktop.
+Activity works on CUDA vLLM and on Docker Model Runner (Metal, CUDA or CPU, on macOS, Windows or Linux).
 
 While a model is serving, the top card always shows generation and prompt tokens/s, active and queued requests and KV-cache use (with 15-minute sparklines), plus totals such as average time to first token and prefix-cache hit rate. Open **Activity** to see who is using it: a per-caller table and the most recent requests.
 
 The hub samples vLLM's Prometheus endpoint (`/metrics`) and its HTTP access log every 5 seconds in the background and keeps the last 15 minutes in memory. Nothing is stored or sent anywhere, and no extra containers are needed. Health checks and the hub's own status polling are left out. Callers are identified by address: everything on this computer reaches vLLM through the published port and appears as **This computer**, the playground appears as **vLLM Hub**, and other machines show their IP. `GET /api/activity` returns the same data as JSON (`serving: false` when no model is ready).
 
-For history beyond 15 minutes or alerting, point your own Prometheus (or Grafana Alloy) at `http://localhost:8000/metrics`; vLLM's metric names start with `vllm:`.
+**Docker Model Runner.** The hub reads Model Runner's request log (`GET /engines/requests`, the same data as `docker model requests`) every 5 seconds for the selected model. It keeps only metadata in memory: timing, status, User-Agent and token counts, never prompts or completions. Rates, per-request decode speed, average prompt processing and request time, and prompt-cache reuse come from llama.cpp's per-request `timings`. They are counted when a request finishes, so a long streamed response shows up at the end. Engines that don't report timings (Model Runner's vLLM or MLX engines) still show requests, callers, token counts and errors. Model Runner doesn't expose KV-cache use, queued requests or caller addresses, so the native view omits them. Callers are labelled by User-Agent (for example **GitHub Copilot**, **OpenAI Python SDK**, or **vLLM Hub** for the playground), and the hub's own warm-up request is left out.
+
+For history beyond 15 minutes or alerting on CUDA, point your own Prometheus (or Grafana Alloy) at `http://localhost:8000/metrics`; vLLM's metric names start with `vllm:`.
 
 ## Configuration
 
@@ -303,7 +305,7 @@ For history beyond 15 minutes or alerting, point your own Prometheus (or Grafana
 | `VLLM_PORT` | `8000` | Host port for the vLLM API |
 | `HUB_UPDATE_CHECK` | `true` | Check the registry for a newer hub image |
 | `HUB_AUTO_UPDATE` | `false` | Install newer hub images automatically |
-| `HUB_ACTIVITY_INTERVAL` | `5` | Seconds between Activity samples of vLLM's metrics and access log |
+| `HUB_ACTIVITY_INTERVAL` | `5` | Seconds between Activity samples (vLLM's metrics and access log, or Model Runner's request log) |
 | `HUB_BIND` | `127.0.0.1` | UI listen address; `0.0.0.0` for LAN access (no login, so trusted networks only) |
 | `HUB_MODEL_RUNNER_URL` | auto-discovered | Optional internal Model Runner management URL (Desktop socket proxy or host gateway detected automatically) |
 | `HUB_MODEL_RUNNER_PUBLIC_URL` | `http://localhost:12434/engines/v1` | Client-facing native endpoint shown in Connect; change for custom host-side TCP ports or remote clients |
@@ -320,7 +322,7 @@ For history beyond 15 minutes or alerting, point your own Prometheus (or Grafana
 includes the selected engine and its client-facing URL. This describes the
 inference host, never the browser's OS. `POST /api/run` returns HTTP 409 when
 neither backend is available and HTTP 400 for incompatible native/CUDA options.
-`GET /api/activity` explicitly reports `supported: false` on native backends.
+On native backends `GET /api/activity` has `backend: "model-runner"`, `null` for `kv_cache` and `waiting`, and an `unavailable` map that explains each missing metric.
 Status read failures return HTTP 502; the UI stops claiming a model is serving,
 shows the error and reconnects automatically without replaying queued starts.
 
